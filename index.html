@@ -126,6 +126,19 @@ body.present h1{font-size:2.6rem}
 .boot-text{margin:0;color:var(--muted);font-size:.9rem;min-height:1.3em}
 .boot.done{opacity:0;transition:opacity .2s}
 html.dark .boot-track{background:#2a3a34}
+/* Leader tour */
+.tour-block{position:fixed;inset:0;z-index:999;background:transparent}
+.tour-block.dim{background:rgba(0,0,0,.55)}
+.tour-hole{position:fixed;z-index:1000;border-radius:12px;box-shadow:0 0 0 9999px rgba(0,0,0,.55),0 0 0 3px var(--gold);pointer-events:none;transition:top .25s,left .25s,width .25s,height .25s}
+.tour-card{position:fixed;left:50%;transform:translateX(-50%);width:min(430px,calc(100vw - 1.5rem));z-index:1001;background:var(--card);color:var(--ink);
+  border-radius:var(--radius);padding:1rem 1.1rem;box-shadow:0 8px 30px rgba(0,0,0,.35)}
+.tour-card.bottom{bottom:calc(env(safe-area-inset-bottom) + .8rem)}
+.tour-card.top{top:calc(env(safe-area-inset-top) + .8rem)}
+.tour-card h3{margin:0 0 .35rem;font-family:Georgia,serif}
+.tour-card p{margin:.3rem 0}
+.tour-card ul{margin:.3rem 0;padding-left:1.1rem}
+.tour-nav{display:flex;align-items:center;gap:.5rem;margin-top:.8rem}
+.tour-count{color:var(--muted);font-size:.85rem;flex:1}
 dialog{border:0;border-radius:var(--radius);padding:1.3rem;width:min(92vw,420px);box-shadow:0 20px 60px rgba(0,0,0,.25)}
 dialog::backdrop{background:rgba(30,25,20,.45)}
 dialog label{display:block;font-weight:600;font-size:.9rem;margin:.7rem 0 .3rem}
@@ -382,7 +395,7 @@ const CONFIG_MISSING = !window.CLASS_CONFIG;
 const CONFIG = Object.assign({ CLASS_NAME:"Sunday School Class", SUPABASE_URL:"", SUPABASE_ANON_KEY:"" }, window.CLASS_CONFIG || {});
 
 /* Build info: shown at the bottom of every page and in Settings */
-const APP_VERSION = "3.5.2";
+const APP_VERSION = "3.6";
 const APP_BUILD_DATE = "2026-12-17";
 const DB_VERSION_NEEDED = 17;      // the last upgrade-N.sql this page expects
 
@@ -2290,6 +2303,9 @@ async function openSettings(){
           h("select", {name:"bible"}, Object.entries(BIBLES).map(([k,[label]]) => h("option", {value:k, selected:o.bible_version===k}, label)))) : null,
         h("p", {class:"hint", id:"gmStatus"}, "Checking GroupMe…"),
         h("button", {type:"button", class:"btn ghost wide", onclick:()=>{ close(); openMembers(); }}, "👥 Class members"),
+        h("div", {class:"two"},
+          h("button", {type:"button", class:"btn ghost wide", onclick:()=>{ close(); startTour(); }}, "🧭 Take the leader tour"),
+          h("a", {class:"btn ghost wide", href:"leader-guide.html", target:"_blank", rel:"noopener", style:"text-align:center;text-decoration:none"}, "📄 Leader guide")),
         h("p", {class:"version left", id:"dbStatus"}, `Site version ${APP_VERSION} (${APP_BUILD_DATE}) · checking database…`),
         h("p", {class:"hint"}, "Hiding a feature keeps everything already posted. Turn it back on anytime and it all comes back. Hidden features are never posted to GroupMe."),
       ] : null,
@@ -2649,7 +2665,7 @@ let updateTo = null, lastUpdateCheck = 0;
 const verParts = v => String(v).split(".").map(n => parseInt(n, 10) || 0);
 function isNewer(a, b){ const x = verParts(a), y = verParts(b); for (let i=0; i<Math.max(x.length, y.length); i++){ if ((x[i]||0) !== (y[i]||0)) return (x[i]||0) > (y[i]||0); } return false; }
 function safeToReload(){
-  if (document.querySelector("dialog[open]") || S.recording || S.sending || S.pendingPhoto) return false;
+  if (document.querySelector("dialog[open]") || S.tour || S.recording || S.sending || S.pendingPhoto) return false;
   if (Object.values(S.drafts || {}).some(v => String(v || "").trim())) return false;
   return ![...document.querySelectorAll("textarea, input[type=text], input:not([type])")].some(el => el.value.trim() && el.offsetParent);
 }
@@ -2698,6 +2714,124 @@ async function start(){
   bootStep(100, "Ready");
   clearInterval(bootTimer);
   render();
+  if (S.me.is_leader) setTimeout(maybeOfferTour, 900);
+}
+
+/* ================================================================
+   LEADER TOUR — offered the first time a leader opens the app on a device,
+   and replayable from Settings. It only points things out; it never changes anything.
+   ================================================================ */
+const findCard = text => [...document.querySelectorAll("#app section.card h2, #app section.card h3")].find(x=>x.textContent.includes(text))?.closest("section");
+const findBtn = text => [...document.querySelectorAll("#app button")].find(b=>b.textContent.trim()===text && b.offsetParent);
+const TOUR = [
+  { title:"👋 Welcome, leader!", text:["This quick tour shows the tools only leaders have. Nothing changes while you look around.",
+      "Use Next and Back to move through it, or End tour anytime."] },
+  { tab:"schedule", find:()=>findCard("Coming up"), title:"📅 The schedule",
+    text:["Each Sunday's chapter is listed here. The class sees this too, but only leaders get the buttons."] },
+  { tab:"schedule", find:()=>document.querySelector("#app .srow .sact"), optional:true, title:"Change one Sunday",
+    text:[h("ul", {}, h("li", {}, h("strong", {}, "Change…"), " switches that Sunday to another book or chapter, or inserts one."),
+      h("li", {}, h("strong", {}, "Make this week's"), " jumps to that chapter now."),
+      h("li", {}, h("strong", {}, "Skip Sunday"), " marks “No class” and moves every chapter after it back a week. Nothing is lost."))] },
+  { tab:"schedule", find:()=>document.querySelector("#app .skipform"), optional:true, title:"Skip a Sunday ahead of time",
+    text:["Pick a date and add a reason like “Christmas”. You can do this before the book is even planned. ", h("strong", {}, "Undo skip"), " puts things back."] },
+  { tab:"schedule", find:()=>document.querySelector("#planForm")?.closest("section"), title:"📚 Plan a book",
+    text:["Pick the book, the chapters and the starting Sunday, then choose how it fits in:",
+      h("ul", {}, h("li", {}, h("strong", {}, "Add after the last chapter"), " for the next book."),
+        h("li", {}, h("strong", {}, "Switch books"), " partway through. The old book is set aside with its posts."),
+        h("li", {}, h("strong", {}, "Insert"), " for a special Sunday.")),
+      "A preview shows exactly what will happen before you tap Save."] },
+  { tab:"schedule", find:()=>findCard("Not scheduled"), optional:true, title:"⏸ Not scheduled",
+    text:["Chapters that were set aside or passed over wait here with their posts. ", h("strong", {}, "↩ Put back"), " returns a book to the schedule."] },
+  { tab:"sunday", find:()=>document.querySelector("#app .leader-card"), optional:true, title:"🔒 Leader notes",
+    text:["Your private prep for Sunday: an opening question, key points, reminders. Only leaders can see these."] },
+  { tab:"sunday", find:()=>findCard("Questions to discuss"), optional:true, title:"☀️ On Sunday",
+    text:["Everyone's questions for the week, most-liked first. Tick each one as the class discusses it."] },
+  { tab:"sunday", find:()=>document.querySelector("#app .sunday-btns"), optional:true, title:"📺 Present and 🖨 Print",
+    text:["Show the week's questions and notes large on a TV, or print a handout."] },
+  { tab:"study", find:()=>findBtn("Hide")?.closest("li") || findCard("What stood out"), title:"🛡 Hide a post",
+    text:["Every post and chat message has a ", h("strong", {}, "Hide"), " button for leaders. Members stop seeing it, and ", h("strong", {}, "Unhide"), " brings it back. Leaders can also delete with 🗑, but that can't be undone."] },
+  { find:()=>document.querySelector('header button[title="Settings and sign out"]'), title:"⚙ Settings",
+    text:["Tap your name for Settings. Leaders can:",
+      h("ul", {}, h("li", {}, "Turn sections on or off, and choose what's posted to GroupMe."),
+        h("li", {}, "Turn on the ", h("strong", {}, "👋 Waiting room"), " so new people need approval."),
+        h("li", {}, "Open ", h("strong", {}, "👥 Class members"), ": make leaders, pause posting, remove, rename, merge, approve or block."))] },
+  { find:()=>document.querySelector('header button[title="Settings and sign out"]'), title:"📱 Bring someone new in",
+    text:["In Settings, tap ", h("strong", {}, "📱 Invite QR code"), ". They scan it, type their name, and the site walks them through adding it to their Home Screen.",
+      "With the waiting room on, a “person is waiting to join” banner appears. Tap Review to approve them."] },
+  { title:"✅ That's it!", text:["Replay this anytime from ⚙ Settings → 🧭 Take the leader tour.",
+      "There's also a one-page printable guide in Settings → 📄 Leader guide, handy for a co-leader."] },
+];
+let tourTimer = null;
+function tourMark(){ try{ localStorage.setItem("leader-tour", "seen"); }catch{} }
+function startTour(){
+  tourMark();
+  document.querySelectorAll("dialog[open]").forEach(d=>{ d.close(); d.remove(); });
+  S.tour = { i:0, back:S.tab };
+  showTourStep(0, 1);
+}
+function endTour(){
+  clearInterval(tourTimer); tourTimer = null;
+  document.querySelectorAll(".tour-block,.tour-hole,.tour-card").forEach(x=>x.remove());
+  const back = S.tour?.back; S.tour = null;
+  if (back && back !== S.tab) setTab(back);
+}
+function showTourStep(i, dir){
+  if (i < 0) i = 0;
+  if (i >= TOUR.length) return endTour();
+  const st = TOUR[i];
+  if (st.tab && S.tab !== st.tab) setTab(st.tab);
+  if (st.find && st.optional && !st.find()) return showTourStep(i + dir, dir);   // e.g. nothing in "Not scheduled"
+  S.tour.i = i;
+  document.querySelectorAll(".tour-block,.tour-hole,.tour-card").forEach(x=>x.remove());
+  const block = h("div", {class:"tour-block"});
+  const hole = h("div", {class:"tour-hole", "aria-hidden":"true"});
+  const shown = TOUR.length;
+  const card = h("div", {class:"tour-card bottom", role:"dialog", "aria-modal":"true", "aria-label":"Leader tour"},
+    h("h3", {}, st.title),
+    st.text.map(t => typeof t === "string" ? h("p", {}, t) : t),
+    h("div", {class:"tour-nav"},
+      h("span", {class:"tour-count"}, `${i+1} of ${shown}`),
+      i < TOUR.length - 1 ? h("button", {class:"linkish small", onclick:endTour}, "End tour") : null,
+      i > 0 ? h("button", {class:"btn ghost small", onclick:()=>showTourStep(i-1, -1)}, "Back") : null,
+      h("button", {class:"btn small", onclick:()=>showTourStep(i+1, 1)}, i < TOUR.length - 1 ? "Next" : "Done")));
+  document.body.append(block, hole, card);
+  card.querySelector(".tour-nav .btn:last-child").focus({preventScroll:true});
+  let scrolled = false;
+  const place = () => {
+    const el = st.find?.();
+    if (!el || !el.offsetParent){ hole.style.display = "none"; block.classList.add("dim"); card.className = "tour-card bottom"; card.style.top = ""; return; }
+    const tall = el.getBoundingClientRect().height > innerHeight * 0.5;    // a long card: point at its top part
+    if (!scrolled){ scrolled = true; el.scrollIntoView({block: tall ? "start" : "center"}); if (tall) scrollBy(0, -((document.querySelector("header.top")?.offsetHeight || 0) + 14)); }
+    const r = el.getBoundingClientRect(), pad = 6;
+    const top = Math.max(r.top - pad, 4), bottom = Math.min(r.bottom + pad, innerHeight - 4, tall ? top + innerHeight * 0.4 : Infinity);
+    Object.assign(hole.style, {display:"block", left:(r.left - pad)+"px", top:top+"px", width:(r.width + pad*2)+"px", height:Math.max(bottom - top, 24)+"px"});
+    block.classList.remove("dim");
+    card.className = "tour-card " + (!tall && (r.top + r.bottom) / 2 > innerHeight / 2 ? "top" : "bottom");
+  };
+  place(); setTimeout(place, 60);
+  clearInterval(tourTimer); tourTimer = setInterval(place, 300);    // follows the page if it redraws or scrolls
+}
+document.addEventListener("keydown", e => {
+  if (!S.tour) return;
+  if (e.key === "Escape") endTour();
+  else if (e.key === "ArrowRight") showTourStep(S.tour.i + 1, 1);
+  else if (e.key === "ArrowLeft") showTourStep(S.tour.i - 1, -1);
+});
+/* The first time a leader opens the app on this device: "Want a quick tour?" */
+function maybeOfferTour(){
+  try{ if (localStorage.getItem("leader-tour")) return; }catch{ return; }
+  if (!S.me?.is_leader || S.present || S.tour || document.querySelector("dialog[open]")) return;
+  tourMark();
+  const close = () => { dlg.close(); dlg.remove(); };
+  const dlg = h("dialog", {class:"tour-offer"},
+    h("h2", {}, "👋 Welcome, leader!"),
+    h("p", {}, "Want a quick tour of the leader tools? It takes about 2 minutes and covers planning the schedule, skipping a Sunday, Settings, and bringing new people in."),
+    h("p", {class:"hint"}, "You can take it later from ⚙ Settings → 🧭 Take the leader tour."),
+    h("div", {class:"dlg-actions"},
+      h("span", {style:"flex:1"}),
+      h("button", {type:"button", class:"btn ghost", onclick:close}, "No thanks"),
+      h("button", {type:"button", class:"btn", onclick:()=>{ close(); startTour(); }}, "Take the tour")));
+  document.body.append(dlg); dlg.showModal();
 }
 /* Every pop-up gets an ✕ in the top corner. Opening a pop-up puts focus on the ✕,
    so phones don't jump into the first box or menu (which used to pop open the Bible translation list). */
