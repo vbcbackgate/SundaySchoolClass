@@ -1,7 +1,7 @@
 {
   "name": "Sunday School Notes",
   "short_name": "Sunday School",
-  "start_url": "./",
+  "id": "./",
   "scope": "./",
   "display": "standalone",
   "background_color": "#f7f3ec",
