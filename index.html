@@ -126,6 +126,9 @@ body.present h1{font-size:2.6rem}
 .boot-text{margin:0;color:var(--muted);font-size:.9rem;min-height:1.3em}
 .boot.done{opacity:0;transition:opacity .2s}
 html.dark .boot-track{background:#2a3a34}
+.online-dot{display:inline-block;width:.55rem;height:.55rem;border-radius:50%;margin-right:.35rem;vertical-align:.08em;background:transparent}
+.online-dot.on{background:#2fb35a;box-shadow:0 0 0 2px rgba(47,179,90,.2)}
+.member .online-dot:not(.on){background:var(--line)}
 /* Leader tour */
 .tour-block{position:fixed;inset:0;z-index:999;background:transparent}
 .tour-block.dim{background:rgba(0,0,0,.55)}
@@ -395,9 +398,9 @@ const CONFIG_MISSING = !window.CLASS_CONFIG;
 const CONFIG = Object.assign({ CLASS_NAME:"Sunday School Class", SUPABASE_URL:"", SUPABASE_ANON_KEY:"" }, window.CLASS_CONFIG || {});
 
 /* Build info: shown at the bottom of every page and in Settings */
-const APP_VERSION = "3.6";
+const APP_VERSION = "3.7";
 const APP_BUILD_DATE = "2026-12-17";
-const DB_VERSION_NEEDED = 17;      // the last upgrade-N.sql this page expects
+const DB_VERSION_NEEDED = 18;      // the last upgrade-N.sql this page expects
 
 const DEMO = /YOUR-PROJECT-ID/.test(CONFIG.SUPABASE_URL);
 
@@ -586,18 +589,38 @@ function availableSundays(start, count, skipSet){
 }
 const fmtWeek = s => s ? "Sunday, " + parseYmd(s).toLocaleDateString([], {month:"long", day:"numeric"}) : "";
 const shortDate = s => s ? parseYmd(s).toLocaleDateString([], {month:"short", day:"numeric"}) : "";
+/* Times are shown in the class's time zone (Central), whatever the device is set to. config.js can set TIME_ZONE. */
+const CLASS_TZ = (() => { const z = CONFIG.TIME_ZONE || "America/Chicago"; try{ new Intl.DateTimeFormat("en-US", {timeZone:z}); return z; }catch{ return undefined; } })();
+const tzDay = d => new Intl.DateTimeFormat("en-CA", {timeZone:CLASS_TZ, year:"numeric", month:"2-digit", day:"2-digit"}).format(d);
+const tzTime = d => d.toLocaleTimeString([], {hour:"numeric", minute:"2-digit", timeZone:CLASS_TZ});
 function when(ts){
-  const d=new Date(ts), now=new Date();
-  const t=d.toLocaleTimeString([], {hour:"numeric", minute:"2-digit"});
-  if (d.toDateString()===now.toDateString()) return t;
-  if ((now-d)/864e5 < 6) return d.toLocaleDateString([], {weekday:"short"})+" "+t;
-  return d.toLocaleDateString([], {month:"short", day:"numeric"});
+  const d=new Date(ts), now=new Date(), t=tzTime(d);
+  if (tzDay(d)===tzDay(now)) return t;
+  if ((now-d)/864e5 < 6) return d.toLocaleDateString([], {weekday:"short", timeZone:CLASS_TZ})+" "+t;
+  return d.toLocaleDateString([], {month:"short", day:"numeric", timeZone:CLASS_TZ});
 }
 function dayLabel(ts){
-  const d=new Date(ts), now=new Date(), y=new Date(); y.setDate(now.getDate()-1);
-  if (d.toDateString()===now.toDateString()) return "Today";
-  if (d.toDateString()===y.toDateString()) return "Yesterday";
-  return d.toLocaleDateString([], {weekday:"long", month:"short", day:"numeric"});
+  const d=new Date(ts), now=new Date();
+  if (tzDay(d)===tzDay(now)) return "Today";
+  if (tzDay(d)===tzDay(new Date(now - 864e5))) return "Yesterday";
+  return d.toLocaleDateString([], {weekday:"long", month:"short", day:"numeric", timeZone:CLASS_TZ});
+}
+/* "Last active" in Class members: always with a time */
+function lastActive(ts){
+  if (!ts) return "never";
+  const d=new Date(ts), now=new Date(), mins=Math.round((now-d)/6e4), t=tzTime(d);
+  if (mins < 2) return "just now";
+  if (mins < 60) return `${mins} min ago`;
+  if (tzDay(d)===tzDay(now)) return `today at ${t}`;
+  if (tzDay(d)===tzDay(new Date(now - 864e5))) return `yesterday at ${t}`;
+  if ((now-d)/864e5 < 6) return d.toLocaleDateString([], {weekday:"long", timeZone:CLASS_TZ}) + ` at ${t}`;
+  return d.toLocaleDateString([], {month:"short", day:"numeric", timeZone:CLASS_TZ}) + ` at ${t}`;
+}
+/* Green dot for people who have the class open right now */
+const onlineDot = uid => h("span", {class:"online-dot" + (S.online?.has(uid) ? " on" : ""), "data-uid":uid, title:"Online now", "aria-label":"Online now"});
+function updateOnlineDots(){
+  document.querySelectorAll(".online-dot[data-uid]").forEach(el => el.classList.toggle("on", S.online.has(el.dataset.uid)));
+  document.querySelectorAll(".la[data-uid]").forEach(el => { el.textContent = S.online.has(el.dataset.uid) ? "online now" : "last active " + el.dataset.la; });
 }
 function chapterParts(c){
   if (c.book && c.chapter_num) return [c.book, c.chapter_num];
@@ -637,6 +660,13 @@ function supabaseApi(){
   let me = null;
   const ok = ({data, error}) => { if (error) throw new Error(error.message); return data; };
   const live = [];
+  let presenceCh = null, presenceCb = null;
+  function presenceChannel(){                         // who has the class open right now (Supabase Realtime Presence)
+    const ch = sb.channel("class-online", { config:{ presence:{ key: me?.user_id || "?" } } });
+    ch.on("presence", { event:"sync" }, () => presenceCb?.(Object.keys(ch.presenceState())));
+    ch.subscribe(st => { if (st === "SUBSCRIBED" && document.visibilityState === "visible") ch.track({ at:Date.now() }).catch(()=>{}); });
+    return ch;
+  }
   function liveChannel(cb){
     const ch = sb.channel("class-live-" + Math.random().toString(36).slice(2, 8));
     for (const t of ["chapters","notes","messages","reactions","skipped_sundays","class_options","chapter_reads","note_updates","leader_notes","waiting_messages"])
@@ -754,10 +784,14 @@ function supabaseApi(){
       return sb.storage.from("photos").getPublicUrl(path).data.publicUrl;
     },
     subscribe(cb){ live.push({ cb, ch:liveChannel(cb) }); },
+    async touchSeen(){ try{ await sb.rpc("touch_seen"); }catch{} },     // upgrade 18; quietly skipped before that
+    presence(cb){ presenceCb = cb; presenceCh = presenceChannel(); },
+    setPresent(on){ try{ if (presenceCh) (on ? presenceCh.track({at:Date.now()}) : presenceCh.untrack()).catch(()=>{}); }catch{} },
     /* After the phone sleeps, the live connection can be dead without saying so: replace it */
     resubscribe(){
       for (const l of live){ try{ sb.removeChannel(l.ch); }catch{} }
       for (const l of live) l.ch = liveChannel(l.cb);
+      if (presenceCh){ try{ sb.removeChannel(presenceCh); }catch{} presenceCh = presenceChannel(); }
     },
   };
 }
@@ -954,6 +988,9 @@ function demoApi(){
     uploadPhoto: blob => new Promise(r=>{ const f=new FileReader(); f.onload=()=>r(f.result); f.readAsDataURL(blob); }),
     subscribe(cb){ listeners.push(cb); },
     resubscribe(){},
+    async touchSeen(){},
+    presence(cb){ setTimeout(() => cb(["me", "u1"]), 300); },      // demo: pretend Linda is online
+    setPresent(){},
   };
 }
 
@@ -967,7 +1004,7 @@ const S = {
   options:{ hidden_sections:[], chat_enabled:true, notify_sections:["question","prayer","stood_out","crossref"], notify_chat:false, notify_weekly:true }, plan:{ book:"James", from:1, to:5, start:null, mode:"end" },
   chapters:[], chapterId:null, notes:[], noteReacts:[], messages:[], msgReacts:[],
   leaderNotes:[], leaderNotesMissing:false, reads:[], members:[], updates:[], openPrayers:[], editing:null, updating:null, recording:null, dbBehind:false,
-  drafts:{}, replyTo:null, pendingPhoto:null, sending:false, unread:0, stickBottom:true, present:false, joinName:"",
+  online:new Set(), drafts:{}, replyTo:null, pendingPhoto:null, sending:false, unread:0, stickBottom:true, present:false, joinName:"",
 };
 const currentChapter = () => S.chapters.find(c=>c.id===S.chapterId) || null;
 const skipSet = () => new Set(S.skips.map(x=>x.day));
@@ -1194,7 +1231,7 @@ function chatView(){
   if (!S.messages.length) return h("div", {class:"empty"}, "No messages yet. Say hello! 👋");
   const items = []; let lastDay = "";
   for (const m of S.messages){
-    const d = new Date(m.created_at).toDateString();
+    const d = tzDay(new Date(m.created_at));
     if (d!==lastDay){ items.push(h("li", {class:"day"}, dayLabel(m.created_at))); lastDay=d; }
     items.push(msgItem(m));
   }
@@ -1204,7 +1241,7 @@ const shown = k => visibleSections().some(x=>x.key===k);
 function msgItem(m){
   const mine = m.author_id===S.me.user_id, parent = m.reply_to ? S.messages.find(x=>x.id===m.reply_to) : null;
   return h("li", {class:"msg"+(mine?" mine":"")+(m.hidden?" hidden-post":""), id:"m"+m.id},
-    h("div", {class:"meta"}, h("strong",{}, m.author_name), " · ", when(m.created_at), m.edited_at ? " (edited)" : "", hiddenTag(m)),
+    h("div", {class:"meta"}, mine ? null : onlineDot(m.author_id), h("strong",{}, m.author_name), " · ", when(m.created_at), m.edited_at ? " (edited)" : "", hiddenTag(m)),
     parent ? h("div", {class:"quote"}, h("strong",{}, parent.author_name+": "), clip(parent.body || "📷 Photo", 90)) : null,
     isEditing("message", m) ? editForm("message", m) : (m.body ? h("div", {class:"body"}, richText(m.body)) : null),
     safeImg(m.photo_url) ? h("a", {href:m.photo_url, target:"_blank", rel:"noopener"}, h("img", {src:m.photo_url, alt:"Photo from "+m.author_name, loading:"lazy"})) : null,
@@ -2367,7 +2404,7 @@ async function openMembers(){
         const self = m.user_id===S.me.user_id, dup = !m.removed && counts[m.display_name.trim().toLowerCase()]>1;
         const status = m.approval || "active";
         if (status==="pending") return h("li", {class:"member waiting"},
-          h("div", {class:"mname"}, m.display_name, h("span", {class:"pill gold"}, "Waiting")),
+          h("div", {class:"mname"}, onlineDot(m.user_id), m.display_name, h("span", {class:"pill gold"}, "Waiting")),
           h("div", {class:"meta"}, `Asked to join ${when(m.joined_at)}${m.waiting_msgs ? ` · ${m.waiting_msgs} message${m.waiting_msgs==1?"":"s"}` : ""}`),
           h("div", {class:"mact"},
             h("button", {class:"btn small", onclick:()=>approval(m, "active", `Let ${m.display_name} into the class?`)}, "✅ Approve"),
@@ -2381,13 +2418,15 @@ async function openMembers(){
             h("button", {class:"linkish small", onclick:()=>approval(m, "active", `Unblock ${m.display_name} and let them back into the class?`)}, "Unblock")));
         return h("li", {class:"member"+(m.removed?" removed":"")},
           h("div", {class:"mname"},
+            m.removed ? null : onlineDot(m.user_id),
             h("button", {class:"name-btn", title:"See name history", onclick:()=>showHistory(m, histFor(m.user_id))}, m.display_name),
             self ? h("span", {class:"meta"}, " (you)") : null,
             m.is_leader ? h("span", {class:"pill"}, "Leader") : null,
             m.removed ? h("span", {class:"pill gray"}, "Removed") : null,
             !m.removed && m.muted ? h("span", {class:"pill gray"}, "Read-only") : null,
             dup ? h("span", {class:"pill gray", title:"Same name on another device"}, "2+ devices") : null),
-          h("div", {class:"meta"}, `Joined ${shortDate(ymd(new Date(m.joined_at)))} · ${m.posts} post${m.posts==1?"":"s"} · last active ${when(m.last_active)}`,
+          h("div", {class:"meta"}, `Joined ${shortDate(tzDay(new Date(m.joined_at)))} · ${m.posts} post${m.posts==1?"":"s"} · `,
+            h("span", {class:"la", "data-uid":m.user_id, "data-la":lastActive(m.last_active)}, S.online.has(m.user_id) && !m.removed ? "online now" : "last active " + lastActive(m.last_active)),
             histFor(m.user_id).length ? ` · 🕓 ${histFor(m.user_id).length} name change${histFor(m.user_id).length>1?"s":""}` : ""),
           h("div", {class:"mact"},
             h("button", {class:"linkish small", onclick:async()=>{
@@ -2578,7 +2617,7 @@ async function renderWaitingRoom(){
   if (!waitSubscribed){ waitSubscribed = true; api.subscribe(t => { if (t==="waiting_messages"){ redraw(); check(); } }); }
   clearInterval(waitTimer); waitTimer = setInterval(check, 20000);
 }
-async function enterApp(){ return S.me?.approval === "pending" ? renderWaitingRoom() : start(); }
+async function enterApp(){ api.touchSeen?.(); return S.me?.approval === "pending" ? renderWaitingRoom() : start(); }
 
 /* ---- Home Screen step: right after joining, help put the class on the Home Screen ---- */
 const isAndroid = /Android/.test(navigator.userAgent);
@@ -2646,6 +2685,7 @@ async function resync(why){
   if (Date.now() - lastResync < 3000) return;          // several wake-up events often fire together
   lastResync = Date.now();
   checkForUpdate();
+  api.touchSeen?.();
   try{ api.resubscribe(); }catch{}
   if (S.me.approval === "pending"){ waitCheck?.(); return; }
   if (!subscribed) return;                              // still starting up
@@ -2653,6 +2693,7 @@ async function resync(why){
   clearTimeout(flushTimer); flushTimer = setTimeout(flush, 50);
 }
 document.addEventListener("visibilitychange", () => {
+  api?.setPresent?.(document.visibilityState === "visible");      // the green dot goes off when the app is in the background
   if (document.visibilityState === "hidden"){ hiddenAt = Date.now(); return; }
   if (hiddenAt && Date.now() - hiddenAt > 5000) resync("wake");
 });
@@ -2685,7 +2726,7 @@ async function checkForUpdate(){
     if (m && isNewer(m[1], APP_VERSION)){ updateTo = m[1]; applyUpdate(); }
   }catch{}
 }
-setInterval(() => { if (document.visibilityState === "visible") checkForUpdate(); }, 10*60e3);
+setInterval(() => { if (document.visibilityState === "visible"){ checkForUpdate(); if (S.me) api?.touchSeen?.(); } }, 10*60e3);
 setInterval(applyUpdate, 20e3);                         // an update is waiting: go as soon as the boxes are empty
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") applyUpdate(); });
 try{ const u = sessionStorage.getItem("updated-to"); if (u){ sessionStorage.removeItem("updated-to"); setTimeout(() => toast(`Updated to version ${u}`), 1500); } }catch{}
@@ -2705,7 +2746,11 @@ async function start(){
   applyPrefs();
   refreshPushSubscription();
   if (location.hash === "#waiting") setTimeout(() => { if (S.me?.is_leader){ history.replaceState(null, "", "#study"); openMembers(); } }, 400);
-  if (!subscribed){ api.subscribe(onChange); subscribed = true; }
+  if (!subscribed){
+    api.subscribe(onChange); subscribed = true;
+    api.presence?.(ids => { S.online = new Set(ids); updateOnlineDots(); });
+  }
+  api.touchSeen?.();
   let n = 0; const tick = (from, span, total, text) => p => { n++; bootStep(from + span * n / total, text); return p; };
   const t1 = tick(55, 20, 4, "Loading the schedule and class…");
   await Promise.all([loadChapters().then(t1), loadSkips().then(t1), loadOptions().then(t1), loadMembers().then(t1)]);
