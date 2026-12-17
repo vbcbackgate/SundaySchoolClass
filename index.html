@@ -382,7 +382,7 @@ const CONFIG_MISSING = !window.CLASS_CONFIG;
 const CONFIG = Object.assign({ CLASS_NAME:"Sunday School Class", SUPABASE_URL:"", SUPABASE_ANON_KEY:"" }, window.CLASS_CONFIG || {});
 
 /* Build info: shown at the bottom of every page and in Settings */
-const APP_VERSION = "3.5.1";
+const APP_VERSION = "3.5.2";
 const APP_BUILD_DATE = "2026-12-17";
 const DB_VERSION_NEEDED = 17;      // the last upgrade-N.sql this page expects
 
@@ -2629,6 +2629,7 @@ async function resync(why){
   if (!S.me || !api) return;
   if (Date.now() - lastResync < 3000) return;          // several wake-up events often fire together
   lastResync = Date.now();
+  checkForUpdate();
   try{ api.resubscribe(); }catch{}
   if (S.me.approval === "pending"){ waitCheck?.(); return; }
   if (!subscribed) return;                              // still starting up
@@ -2640,6 +2641,38 @@ document.addEventListener("visibilitychange", () => {
   if (hiddenAt && Date.now() - hiddenAt > 5000) resync("wake");
 });
 window.addEventListener("pageshow", e => { if (e.persisted) resync("pageshow"); });
+
+/* ---- Automatic updates: when a newer index.html is on the site, reload into it ----
+   Checks on wake-up and every 10 minutes while open. Never reloads while someone has
+   typed something that isn't posted yet, has a pop-up open, or is recording. */
+let updateTo = null, lastUpdateCheck = 0;
+const verParts = v => String(v).split(".").map(n => parseInt(n, 10) || 0);
+function isNewer(a, b){ const x = verParts(a), y = verParts(b); for (let i=0; i<Math.max(x.length, y.length); i++){ if ((x[i]||0) !== (y[i]||0)) return (x[i]||0) > (y[i]||0); } return false; }
+function safeToReload(){
+  if (document.querySelector("dialog[open]") || S.recording || S.sending || S.pendingPhoto) return false;
+  if (Object.values(S.drafts || {}).some(v => String(v || "").trim())) return false;
+  return ![...document.querySelectorAll("textarea, input[type=text], input:not([type])")].some(el => el.value.trim() && el.offsetParent);
+}
+function applyUpdate(){
+  if (!updateTo || !safeToReload()) return false;
+  try{ sessionStorage.setItem("updated-to", updateTo); }catch{}
+  location.reload();
+  return true;
+}
+async function checkForUpdate(){
+  if (location.protocol === "file:" || Date.now() - lastUpdateCheck < 60e3) return applyUpdate();
+  lastUpdateCheck = Date.now();
+  try{
+    const r = await fetch(location.pathname + "?v=" + Date.now(), { cache:"no-store" });
+    if (!r.ok) return;
+    const m = /const APP_VERSION = "([^"]+)"/.exec(await r.text());
+    if (m && isNewer(m[1], APP_VERSION)){ updateTo = m[1]; applyUpdate(); }
+  }catch{}
+}
+setInterval(() => { if (document.visibilityState === "visible") checkForUpdate(); }, 10*60e3);
+setInterval(applyUpdate, 20e3);                         // an update is waiting: go as soon as the boxes are empty
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") applyUpdate(); });
+try{ const u = sessionStorage.getItem("updated-to"); if (u){ sessionStorage.removeItem("updated-to"); setTimeout(() => toast(`Updated to version ${u}`), 1500); } }catch{}
 window.addEventListener("online", () => resync("online"));
 async function refreshPushSubscription(){
   try{
