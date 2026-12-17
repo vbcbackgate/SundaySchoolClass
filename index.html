@@ -372,20 +372,17 @@ html.dark .seg button.on{color:#0f241d}
 <div id="toast" role="status"></div>
 <div id="print"></div>
 
+<script src="config.js"></script>
 <script>
 /* ================================================================
-   SETTINGS — edit these three lines after you create Supabase.
-   Leave them as-is to try the site in demo mode.
+   SETTINGS live in config.js (class name, Supabase URL and public key),
+   so a new version of this page can be uploaded without touching them.
    ================================================================ */
-const CONFIG = {
-  CLASS_NAME: "Sunday School Class",
-  SUPABASE_URL: "https://qgtyhwsiwdariuquaqqr.supabase.co",
-  SUPABASE_ANON_KEY: "sb_publishable_5L7-3eWu_rR-imylHHPOug_6A-pD9-D",
-};
-/* ================================================================ */
+const CONFIG_MISSING = !window.CLASS_CONFIG;
+const CONFIG = Object.assign({ CLASS_NAME:"Sunday School Class", SUPABASE_URL:"", SUPABASE_ANON_KEY:"" }, window.CLASS_CONFIG || {});
 
 /* Build info: shown at the bottom of every page and in Settings */
-const APP_VERSION = "3.4.1";
+const APP_VERSION = "3.5";
 const APP_BUILD_DATE = "2026-12-17";
 const DB_VERSION_NEEDED = 17;      // the last upgrade-N.sql this page expects
 
@@ -2681,8 +2678,18 @@ function bootStep(pct, text){
   }, 250);
 }
 bootStep(10, "Starting…");
+function renderConfigMissing(){
+  $("#app").replaceChildren(h("div", {class:"join"}, h("div", {class:"card"},
+    h("div", {class:"logo-big"}, "⚙️"),
+    h("h1", {}, "The site can't load its settings"),
+    h("p", {}, "This page couldn't load its settings file, ", h("strong", {}, "config.js"), ". Check your connection and try again."),
+    h("p", {class:"hint"}, "Class leaders: if this keeps happening, make sure config.js is uploaded to GitHub in the same folder as index.html. It holds the Supabase address and public key."),
+    h("div", {style:"margin-top:1rem"}, h("button", {class:"btn wide", onclick:()=>location.reload()}, "Try again")),
+    versionLine())));
+}
 (async function boot(){
   if (navigatingAway) return;                         // the page is reloading with a new address
+  if (CONFIG_MISSING){ clearInterval(bootTimer); return renderConfigMissing(); }
   registerSW();
   try{
     if (!DEMO){ bootStep(15, "Connecting…"); await loadScript("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"); }
