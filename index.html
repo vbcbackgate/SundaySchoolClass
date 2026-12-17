@@ -119,6 +119,13 @@ body.present h1{font-size:2.6rem}
 .center{text-align:center}
 .error{color:var(--danger);font-weight:600;font-size:.9rem}
 .empty{text-align:center;color:var(--muted);padding:2.5rem 1rem}
+/* Startup loading bar */
+.boot{min-height:70vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1rem;padding:2rem}
+.boot-track{width:min(260px,70vw);height:8px;border-radius:99px;background:var(--accent-soft);overflow:hidden}
+.boot-fill{height:100%;width:5%;border-radius:99px;background:var(--accent);transition:width .35s ease-out}
+.boot-text{margin:0;color:var(--muted);font-size:.9rem;min-height:1.3em}
+.boot.done{opacity:0;transition:opacity .2s}
+html.dark .boot-track{background:#2a3a34}
 dialog{border:0;border-radius:var(--radius);padding:1.3rem;width:min(92vw,420px);box-shadow:0 20px 60px rgba(0,0,0,.25)}
 dialog::backdrop{background:rgba(30,25,20,.45)}
 dialog label{display:block;font-weight:600;font-size:.9rem;margin:.7rem 0 .3rem}
@@ -357,7 +364,11 @@ html.dark .seg button.on{color:#0f241d}
   document.documentElement.classList.toggle("dark", dark);
 })();
 </script>
-<div id="app"><p class="empty">Loading…</p></div>
+<div id="app"><div class="boot" id="boot" role="progressbar" aria-label="Loading the class" aria-valuemin="0" aria-valuemax="100" aria-valuenow="5">
+  <div class="logo-big">📖</div>
+  <div class="boot-track"><div class="boot-fill" id="bootFill"></div></div>
+  <p class="boot-text" id="bootText">Starting…</p>
+</div></div>
 <div id="toast" role="status"></div>
 <div id="print"></div>
 
@@ -374,7 +385,7 @@ const CONFIG = {
 /* ================================================================ */
 
 /* Build info: shown at the bottom of every page and in Settings */
-const APP_VERSION = "3.4";
+const APP_VERSION = "3.4.1";
 const APP_BUILD_DATE = "2026-12-17";
 const DB_VERSION_NEEDED = 17;      // the last upgrade-N.sql this page expects
 
@@ -2621,8 +2632,13 @@ async function start(){
   refreshPushSubscription();
   if (location.hash === "#waiting") setTimeout(() => { if (S.me?.is_leader){ history.replaceState(null, "", "#study"); openMembers(); } }, 400);
   if (!subscribed){ api.subscribe(onChange); subscribed = true; }
-  await Promise.all([loadChapters(), loadSkips(), loadOptions(), loadMembers()]);
-  await Promise.all([loadNotes(), loadMessages()]);
+  let n = 0; const tick = (from, span, total, text) => p => { n++; bootStep(from + span * n / total, text); return p; };
+  const t1 = tick(55, 20, 4, "Loading the schedule and class…");
+  await Promise.all([loadChapters().then(t1), loadSkips().then(t1), loadOptions().then(t1), loadMembers().then(t1)]);
+  n = 0; const t2 = tick(75, 20, 2, "Loading notes and chat…");
+  await Promise.all([loadNotes().then(t2), loadMessages().then(t2)]);
+  bootStep(100, "Ready");
+  clearInterval(bootTimer);
   render();
 }
 /* Every pop-up gets an ✕ in the top corner. Opening a pop-up puts focus on the ✕,
@@ -2650,13 +2666,30 @@ window.addEventListener("hashchange", () => {          // tapping a notification
   if (t === "waiting" && S.me?.is_leader){ history.replaceState(null, "", "#" + S.tab); openMembers(); return; }
   if (S.me && ["study","chat","sunday","schedule"].includes(t) && t !== S.tab) setTab(t);
 });
+/* Startup loading bar: each step moves it forward; between steps it creeps slowly so it never looks stuck */
+let bootPct = 5, bootGoal = 5, bootTimer = null;
+function bootStep(pct, text){
+  const fill = document.getElementById("bootFill"); if (!fill) return;     // the page has already been drawn
+  bootPct = Math.max(bootPct, pct); bootGoal = Math.min(98, pct + 12);
+  fill.style.width = bootPct + "%";
+  document.getElementById("boot")?.setAttribute("aria-valuenow", String(Math.round(bootPct)));
+  if (text) document.getElementById("bootText").textContent = text;
+  clearInterval(bootTimer);
+  bootTimer = setInterval(() => {
+    const f = document.getElementById("bootFill"); if (!f){ clearInterval(bootTimer); return; }
+    bootPct += (bootGoal - bootPct) * 0.08; f.style.width = bootPct + "%";
+  }, 250);
+}
+bootStep(10, "Starting…");
 (async function boot(){
   if (navigatingAway) return;                         // the page is reloading with a new address
   registerSW();
   try{
-    if (!DEMO) await loadScript("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2");
+    if (!DEMO){ bootStep(15, "Connecting…"); await loadScript("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"); }
     api = DEMO ? demoApi() : supabaseApi();
+    bootStep(40, "Signing you in…");
     S.me = await api.restore();
+    bootStep(55, S.me ? "Loading this week's chapter…" : "Almost ready…");
     if (!S.me && HOME_CODE && (isStandalone() || iosBrowser)){   // a Home Screen app added from Safari (or a page moved from another app's browser to Safari): sign in with the code it carries
       cleanAddress();
       try{
