@@ -382,7 +382,7 @@ const CONFIG_MISSING = !window.CLASS_CONFIG;
 const CONFIG = Object.assign({ CLASS_NAME:"Sunday School Class", SUPABASE_URL:"", SUPABASE_ANON_KEY:"" }, window.CLASS_CONFIG || {});
 
 /* Build info: shown at the bottom of every page and in Settings */
-const APP_VERSION = "3.5";
+const APP_VERSION = "3.5.1";
 const APP_BUILD_DATE = "2026-12-17";
 const DB_VERSION_NEEDED = 17;      // the last upgrade-N.sql this page expects
 
@@ -623,6 +623,14 @@ function supabaseApi(){
   const sb = window.supabase.createClient(baseUrl, CONFIG.SUPABASE_ANON_KEY.trim());
   let me = null;
   const ok = ({data, error}) => { if (error) throw new Error(error.message); return data; };
+  const live = [];
+  function liveChannel(cb){
+    const ch = sb.channel("class-live-" + Math.random().toString(36).slice(2, 8));
+    for (const t of ["chapters","notes","messages","reactions","skipped_sundays","class_options","chapter_reads","note_updates","leader_notes","waiting_messages"])
+      ch.on("postgres_changes", { event:"*", schema:"public", table:t }, p => cb(t, p));
+    ch.subscribe();
+    return ch;
+  }
   return {
     async restore(){
       const { data:{ session } } = await sb.auth.getSession();
@@ -732,11 +740,11 @@ function supabaseApi(){
       ok(await sb.storage.from("photos").upload(path, blob, { contentType:"image/jpeg" }));
       return sb.storage.from("photos").getPublicUrl(path).data.publicUrl;
     },
-    subscribe(cb){
-      const ch = sb.channel("class-live");
-      for (const t of ["chapters","notes","messages","reactions","skipped_sundays","class_options","chapter_reads","note_updates","leader_notes","waiting_messages"])
-        ch.on("postgres_changes", { event:"*", schema:"public", table:t }, p => cb(t, p));
-      ch.subscribe();
+    subscribe(cb){ live.push({ cb, ch:liveChannel(cb) }); },
+    /* After the phone sleeps, the live connection can be dead without saying so: replace it */
+    resubscribe(){
+      for (const l of live){ try{ sb.removeChannel(l.ch); }catch{} }
+      for (const l of live) l.ch = liveChannel(l.cb);
     },
   };
 }
@@ -932,6 +940,7 @@ function demoApi(){
     },
     uploadPhoto: blob => new Promise(r=>{ const f=new FileReader(); f.onload=()=>r(f.result); f.readAsDataURL(blob); }),
     subscribe(cb){ listeners.push(cb); },
+    resubscribe(){},
   };
 }
 
@@ -2546,7 +2555,7 @@ async function renderWaitingRoom(){
     h("p", {class:"center"}, h("button", {type:"button", class:"linkish small", onclick:signOut}, "Sign out")),
     versionLine())));
   await redraw();
-  const check = async () => {
+  const check = waitCheck = async () => {
     const fresh = await api.restore().catch(()=>S.me);
     if (!fresh || fresh.approval !== "pending"){ clearInterval(waitTimer); location.reload(); }
   };
@@ -2612,7 +2621,26 @@ function renderHomeStep(installed){
 document.addEventListener("visibilitychange", () => {   // codes last 30 minutes, so get a fresh one when coming back to this page later
   if (document.visibilityState === "visible" && onHomeStep && iosBrowser && Date.now() - homeStepAt() > 12*60e3) goHomeStep();
 });
-let subscribed = false;
+let subscribed = false, waitCheck = null;
+
+/* When the phone is unlocked or the app comes back to the front, catch up on anything missed while it slept */
+let hiddenAt = 0, lastResync = 0;
+async function resync(why){
+  if (!S.me || !api) return;
+  if (Date.now() - lastResync < 3000) return;          // several wake-up events often fire together
+  lastResync = Date.now();
+  try{ api.resubscribe(); }catch{}
+  if (S.me.approval === "pending"){ waitCheck?.(); return; }
+  if (!subscribed) return;                              // still starting up
+  ["class_options","chapters","skipped_sundays","notes","messages"].forEach(t => pending.add(t));
+  clearTimeout(flushTimer); flushTimer = setTimeout(flush, 50);
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden"){ hiddenAt = Date.now(); return; }
+  if (hiddenAt && Date.now() - hiddenAt > 5000) resync("wake");
+});
+window.addEventListener("pageshow", e => { if (e.persisted) resync("pageshow"); });
+window.addEventListener("online", () => resync("online"));
 async function refreshPushSubscription(){
   try{
     if (!pushSupported() || Notification.permission !== "granted") return;
