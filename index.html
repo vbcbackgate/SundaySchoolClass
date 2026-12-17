@@ -161,6 +161,12 @@ body.present .verse{font-size:1rem}
 .leader-card{background:#f4f1fa;border-color:#ddd5ec}
 .leader-card h2{color:#4b3d73}
 .invite-note{background:#e2f1e7;color:#1d6b3b;border-radius:10px;padding:.6rem .8rem;font-weight:600;text-align:center}
+.invite-sub{display:block;font-weight:400;font-size:.9em;margin-top:.2rem}
+.home-steps{list-style:none;padding:0;margin:1rem 0;display:grid;gap:.75rem}
+.home-steps li{display:flex;gap:.7rem;align-items:flex-start;line-height:1.45}
+.home-steps .step-n{flex:none;width:1.8rem;height:1.8rem;border-radius:50%;background:#2f5d50;color:#fff;display:grid;place-items:center;font-weight:700}
+.home-steps .key{display:inline-block;border:1px solid #ccc;border-radius:6px;padding:0 .3rem;background:#fff}
+html.dark .home-steps .key{background:#2a2a2a;border-color:#555}
 .qr-dlg .dlg-actions{flex-wrap:wrap}
 .name-btn{background:none;border:0;padding:0;font:inherit;font-weight:600;color:inherit;text-decoration:underline dotted #b8ab9a;text-underline-offset:3px;cursor:pointer}
 .history{list-style:none;margin:.5rem 0;padding:0 0 0 .8rem;border-left:3px solid var(--accent-soft)}
@@ -368,9 +374,9 @@ const CONFIG = {
 /* ================================================================ */
 
 /* Build info: shown at the bottom of every page and in Settings */
-const APP_VERSION = "3.3.2";
+const APP_VERSION = "3.4";
 const APP_BUILD_DATE = "2026-12-17";
-const DB_VERSION_NEEDED = 16;      // the last upgrade-N.sql this page expects
+const DB_VERSION_NEEDED = 17;      // the last upgrade-N.sql this page expects
 
 const DEMO = /YOUR-PROJECT-ID/.test(CONFIG.SUPABASE_URL);
 
@@ -402,15 +408,33 @@ function deviceLabel(){
   const dev = /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? "iPad" : /iPhone/.test(ua) ? "iPhone" : /Android/.test(ua) ? "Android"
     : /Windows/.test(ua) ? "Windows computer" : /Macintosh/.test(ua) ? "Mac" : /CrOS/.test(ua) ? "Chromebook" : "Device";
   const br = /Edg\//.test(ua) ? "Edge" : /CriOS|Chrome\//.test(ua) ? "Chrome" : /FxiOS|Firefox\//.test(ua) ? "Firefox" : /Safari\//.test(ua) ? "Safari" : "browser";
-  return `${dev} · ${br}`;
+  return isStandalone() ? `${dev} · Home Screen app` : `${dev} · ${br}`;
 }
 /* Invite links look like  .../#join=PASSCODE  (the part after # is never sent to any server) */
+/* On iPhone/iPad, a Home Screen app starts with its own empty storage, so it can't see a sign-in made in Safari.
+   To bridge that, while in Safari the page keeps a short-lived sign-in code (?k=) or the invite (?join=) in its own
+   address. "Add to Home Screen" saves that address, so the new app opens already signed in (or with the invite).
+   (manifest.webmanifest has no start_url on purpose: then the app starts at the address it was added from.) */
+const iosBrowser = isIOS && !isStandalone();
+const QUERY = new URLSearchParams(location.search);
+const HOME_CODE = (QUERY.get("k") || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase() || null;
+let navigatingAway = false;
 const INVITE = (() => {
   const m = /^#join=(.+)$/.exec(location.hash);
-  if (!m) return null;
-  history.replaceState(null, "", location.pathname + location.search);   // don't leave the passcode in the address bar
-  try{ return decodeURIComponent(m[1]); }catch{ return null; }
+  let code = null;
+  if (m){ try{ code = decodeURIComponent(m[1]); }catch{} }
+  else if (QUERY.get("join")) code = QUERY.get("join");
+  if (!code) return null;
+  if (iosBrowser && !QUERY.get("join")){                // move it into ?join= with a real page load, so the Home Screen app gets it
+    navigatingAway = true; location.replace(location.pathname + "?join=" + encodeURIComponent(code)); return code;
+  }
+  if (!iosBrowser || m) history.replaceState(null, "", location.pathname);   // don't leave the passcode in the address bar
+  return code;
 })();
+/* Remove ?k= / ?join= from the address once they've done their job */
+function cleanAddress(){
+  if (location.search && (QUERY.has("k") || QUERY.has("join"))) history.replaceState(null, "", location.pathname + location.hash);
+}
 const SECTIONS = [
   { key:"stood_out", icon:"📖", label:"What stood out", hint:"A verse or idea that caught your attention this week. Type a reference like James 1:5 and the verse shows up.", ph:"e.g. Verse 5 really spoke to me because…" },
   { key:"question",  icon:"❓", label:"Questions for Sunday", hint:"Something you'd like the class to talk about.", ph:"Ask a question for Sunday…" },
@@ -610,6 +634,10 @@ function supabaseApi(){
       return (me = ok(await sb.rpc("use_link_code", { p_code:code, p_label:deviceLabel() })));
     },
     createLinkCode: async () => ok(await sb.rpc("create_link_code")),
+    async homeCode(){                                   // a 30-minute code for the Home Screen app (upgrade 17); falls back to the 15-minute one
+      const r = await sb.rpc("create_link_code", { p_minutes:30 });
+      return r.error ? ok(await sb.rpc("create_link_code")) : r.data;
+    },
     async search(q){
       const pat = `%${q.replace(/[\\%_]/g, m=>"\\"+m)}%`;
       const take = r => r.error ? [] : (r.data || []);
@@ -824,8 +852,12 @@ function demoApi(){
       if (status==="blocked"){ m.approval="blocked"; m.removed=true; m.is_leader=false; }
       emit("class_options");
     },
-    async linkDevice(){ throw new Error("Linking devices works on the live site (demo mode keeps everything in one browser)."); },
+    async linkDevice(code){
+      if (db.demoLink && code===db.demoLink.code){ db.me = db.demoLink.me; save(); return db.me; }   // lets the Home Screen hand-off be tried in demo mode
+      throw new Error("Linking devices works on the live site (demo mode keeps everything in one browser).");
+    },
     createLinkCode: async () => "DEMO1234",
+    async homeCode(){ db.demoLink = { code:"DEMO" + Math.floor(1000+Math.random()*9000), me:db.me }; save(); return db.demoLink.code; },
     async search(q){
       const has = t => (t||"").toLowerCase().includes(q.toLowerCase());
       const vis = x => !x.hidden || me().is_leader || x.author_id===me().user_id;
@@ -1729,11 +1761,12 @@ function pushPromptCard(){
     toast("Okay, we won't ask again. You can turn on notifications anytime in ⚙ Settings."); };
   return h("div", {class:"push-card", role:"region", "aria-label":"Notifications"},
     h("div", {class:"push-card-text"}, info.needsHomeScreen
-      ? [h("strong", {}, "🔔 Want notifications on this device? "), "On iPhone and iPad they work from the Home Screen app: tap Share ⬆️, then ",
-         h("strong", {}, "Add to Home Screen"), ", and open the class from the new icon."]
+      ? [h("strong", {}, "🔔 Want notifications on this device? "), "On iPhone and iPad they work from the Home Screen app. ",
+         "Add the class to your Home Screen and you'll be signed in there automatically."]
       : [h("strong", {}, "🔔 Get notified "), "when there's a new chat message, question for Sunday or prayer request. You choose which ones."]),
     h("div", {class:"push-card-btns"},
-      info.needsHomeScreen ? null : h("button", {class:"btn small", onclick:async()=>{ S.promptHiddenThisVisit = true; await enablePush(); render(); }}, "Turn on"),
+      info.needsHomeScreen ? h("button", {class:"btn small", onclick:()=>goHomeStep()}, "Show me how")
+        : h("button", {class:"btn small", onclick:async()=>{ S.promptHiddenThisVisit = true; await enablePush(); render(); }}, "Turn on"),
       h("button", {class:"btn ghost small", onclick:later}, info.needsHomeScreen ? "Got it" : "Not now"),
       info.again ? h("button", {class:"linkish small", onclick:never}, "Never") : null));
 }
@@ -2448,7 +2481,8 @@ function renderJoin(error){
     h("div", {class:"logo-big"}, "📖"),
     h("h1", {}, CONFIG.CLASS_NAME),
     h("p", {class:"hint center"}, "Weekly notes, questions, prayer requests and chat for our class."),
-    inviteActive ? h("p", {class:"invite-note"}, "🎉 You've been invited! Just enter your name to join.")
+    inviteActive ? h("p", {class:"invite-note"}, "🎉 You've been invited! Just enter your name to join.",
+        (iosBrowser || (isAndroid && !isStandalone())) ? h("span", {class:"invite-sub"}, "Next, we'll help you put the class on your Home Screen.") : null)
       : DEMO ? h("p", {class:"demo"}, "Demo mode: the class passcode is “demo” and the leader code is “leader”.") : null,
     h("form", {onsubmit:async e=>{
         e.preventDefault();
@@ -2456,7 +2490,7 @@ function renderJoin(error){
         S.joinName = name;
         if (!name) return renderJoin("Please enter your name.");
         const btn = e.target.querySelector("button"); btn.disabled=true; btn.textContent="Joining…";
-        try{ S.me = await api.join(name, f.get("code"), f.get("leader")); await enterApp(); }
+        try{ S.me = await api.join(name, f.get("code"), f.get("leader")); await afterJoin(); }
         catch(err){ renderJoin(err.message); }
       }},
       field("Your name (as the class knows you)", "name", "text", {required:true, maxlength:40, autocomplete:"name", value:S.joinName, placeholder:"e.g. Linda R."}),
@@ -2512,6 +2546,64 @@ async function renderWaitingRoom(){
   clearInterval(waitTimer); waitTimer = setInterval(check, 20000);
 }
 async function enterApp(){ return S.me?.approval === "pending" ? renderWaitingRoom() : start(); }
+
+/* ---- Home Screen step: right after joining, help put the class on the Home Screen ---- */
+const isAndroid = /Android/.test(navigator.userAgent);
+let installPrompt = null, onHomeStep = false;
+window.addEventListener("beforeinstallprompt", e => { e.preventDefault(); installPrompt = e; if (onHomeStep) renderHomeStep(); });
+window.addEventListener("appinstalled", () => { installPrompt = null; if (onHomeStep) renderHomeStep(true); });
+const homeStepAt = () => { try{ return Number(sessionStorage.getItem("home-step")) || 0; }catch{ return 0; } };
+async function afterJoin(){
+  if (iosBrowser) return goHomeStep(true);
+  if (isAndroid && !isStandalone()) return renderHomeStep();
+  return enterApp();
+}
+/* Make a fresh sign-in code and reload with it in the address, so "Add to Home Screen" saves it */
+async function goHomeStep(quiet){
+  let code = null;
+  try{ code = await api.homeCode(); }
+  catch(e){
+    if (quiet) return enterApp();                     // e.g. waiting-room member before upgrade 17: carry on as before
+    return toast("Couldn't get the Home Screen ready: " + e.message);
+  }
+  try{ sessionStorage.setItem("home-step", String(Date.now())); }catch{}
+  navigatingAway = true;
+  location.replace(location.pathname + "?k=" + encodeURIComponent(code));
+}
+function renderHomeStep(installed){
+  onHomeStep = true;
+  const me = S.me, pending = me.approval === "pending";
+  const done = () => { onHomeStep = false; try{ sessionStorage.removeItem("home-step"); }catch{} cleanAddress(); enterApp(); };
+  const step = (n, ...kids) => h("li", {}, h("span", {class:"step-n"}, n), h("div", {}, ...kids));
+  const steps = isIOS ? h("ol", {class:"home-steps"},
+      step("1", "Tap the ", h("strong", {}, "Share"), " button ", h("span", {class:"key"}, "⬆️"), " in Safari's toolbar. ",
+        h("span", {class:"hint"}, "Don't see it? Tap ", h("span", {class:"key"}, "•••"), " first.")),
+      step("2", "Scroll down and tap ", h("strong", {}, "Add to Home Screen"), " ", h("span", {class:"key"}, "➕"), "."),
+      step("3", "Tap ", h("strong", {}, "Add"), ", then open ", h("strong", {}, "📖 Sunday School"), " from your Home Screen. You'll already be signed in."))
+    : installed ? h("p", {class:"invite-note"}, "✅ Installed! You can open the class from your home screen.")
+    : installPrompt ? h("p", {class:"center"}, h("button", {class:"btn wide", onclick:async()=>{
+        const p = installPrompt; installPrompt = null; p.prompt();
+        try{ const r = await p.userChoice; if (r.outcome !== "accepted"){ installPrompt = null; renderHomeStep(); } }catch{} }}, "📲 Add to home screen"))
+    : h("ol", {class:"home-steps"},
+      step("1", "Tap the browser menu ", h("span", {class:"key"}, "⋮"), "."),
+      step("2", "Tap ", h("strong", {}, "Add to Home screen"), " or ", h("strong", {}, "Install app"), ", then ", h("strong", {}, "Install"), " or ", h("strong", {}, "Add"), "."),
+      step("3", "Open ", h("strong", {}, "📖 Sunday School"), " from your home screen. You'll already be signed in."));
+  $("#app").replaceChildren(h("div", {class:"join"}, h("div", {class:"card home-step"},
+    h("div", {class:"logo-big"}, pending ? "👋" : "✅"),
+    h("h1", {}, pending ? `Thanks, ${me.display_name}!` : `You're in, ${me.display_name}!`),
+    pending ? h("p", {class:"center"}, "A class leader will let you in soon.") : null,
+    h("p", {class:"center"}, h("strong", {}, isIOS ? "Last step: put the class on your Home Screen." : "Last step: add the class to your home screen."),
+      " It opens like an app, and notifications work from there."),
+    steps,
+    isIOS && HOME_CODE ? h("p", {class:"hint center"}, "If the app ever asks for a link code, use ", h("strong", {}, HOME_CODE.replace(/(.{4})(?=.)/g, "$1 ")), ".") : null,
+    isIOS ? h("p", {class:"hint center"}, "No “Add to Home Screen”? You may be inside another app's browser, like GroupMe's. Use its menu to open this page in Safari, then follow the steps there.") : null,
+    h("p", {class:"center", style:"margin-top:1rem"}, h("button", {type:"button", class:"linkish small", onclick:done},
+      installed ? "Continue here" : "Skip for now and keep using it here")),
+    versionLine())));
+}
+document.addEventListener("visibilitychange", () => {   // codes last 30 minutes, so get a fresh one when coming back to this page later
+  if (document.visibilityState === "visible" && onHomeStep && iosBrowser && Date.now() - homeStepAt() > 12*60e3) goHomeStep();
+});
 let subscribed = false;
 async function refreshPushSubscription(){
   try{
@@ -2559,12 +2651,26 @@ window.addEventListener("hashchange", () => {          // tapping a notification
   if (S.me && ["study","chat","sunday","schedule"].includes(t) && t !== S.tab) setTab(t);
 });
 (async function boot(){
+  if (navigatingAway) return;                         // the page is reloading with a new address
   registerSW();
   try{
     if (!DEMO) await loadScript("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2");
     api = DEMO ? demoApi() : supabaseApi();
     S.me = await api.restore();
+    if (!S.me && HOME_CODE && (isStandalone() || iosBrowser)){   // a Home Screen app added from Safari (or a page moved from another app's browser to Safari): sign in with the code it carries
+      cleanAddress();
+      try{
+        S.me = await api.linkDevice(HOME_CODE);
+        if (iosBrowser) return await goHomeStep(true);     // the code is used up: make a fresh one for the Home Screen
+        toast(`Welcome, ${S.me.display_name}! You're signed in.`); return await enterApp();
+      }catch(e){
+        if (isStandalone() && !INVITE){ linkMode = true;
+          return renderLink("Your sign-in from Safari timed out. In Safari, open the class and tap ⚙ Settings → 📲 My devices → Link another device, then type the code here."); }
+      }
+    }
     if (S.me && LINK_CODE) toast("You're already signed in on this device.");
+    if (S.me && iosBrowser && HOME_CODE && homeStepAt()) return renderHomeStep();
+    if (S.me || !iosBrowser) cleanAddress();
     S.me ? await enterApp() : renderJoin();
   }catch(e){
     $("#app").replaceChildren(h("div", {class:"empty"},
