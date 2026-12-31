@@ -406,7 +406,7 @@ const CONFIG_MISSING = !window.CLASS_CONFIG;
 const CONFIG = Object.assign({ CLASS_NAME:"Sunday School Class", SUPABASE_URL:"", SUPABASE_ANON_KEY:"" }, window.CLASS_CONFIG || {});
 
 /* Build info: shown at the bottom of every page and in Settings */
-const APP_VERSION = "3.7.3";
+const APP_VERSION = "3.8";
 const APP_BUILD_DATE = "2026-12-31";
 const DB_VERSION_NEEDED = 18;      // the last upgrade-N.sql this page expects
 
@@ -1634,9 +1634,13 @@ function toggleRead(c, on){ run(()=>api.setRead(c.id, on), loadNotes); }
 
 /* On iPhone and iPad the microphone button opens the keyboard and points to the keyboard's own microphone.
    Safari's built-in speech recognition often works once and then hears nothing until the app is
-   force-closed (WebKit bug 321436), and a web page can't repair that. Everywhere else the button
-   listens directly. */
-const VOICE_SILENCE = 15e3, VOICE_STOP_WAIT = 2500;
+   force-closed (WebKit bug 321436), and a web page can't repair that. People who prefer Safari's
+   listening can choose it, per device, in Settings or in the note; when it hears nothing, the note
+   points back to the keyboard. Everywhere else the button always listens directly. */
+const micDirect = () => { if (!isIOS) return true; if (!SR) return false; try{ return localStorage.getItem("mic-mode")==="direct"; }catch{ return micMode==="direct"; } };
+let micMode = "keyboard";          // only used when this browser can't save settings
+function setMicMode(m){ micMode = m; try{ m==="direct" ? localStorage.setItem("mic-mode", m) : localStorage.removeItem("mic-mode"); }catch{} }
+const VOICE_FIRST = isIOS ? 8e3 : 15e3, VOICE_SILENCE = 15e3, VOICE_STOP_WAIT = 2500;
 let voice = null;                  // the recording in progress: {rec, key, last, timer}
 /* The same outline microphone phones show on their keyboards */
 function micIcon(on, label){
@@ -1651,7 +1655,7 @@ function micBtn(key){
   if (!SR && !isIOS) return null;  // this browser can't do voice typing; the keyboard's mic still works
   const on = S.recording===key;
   return h("button", {type:"button", class:"mic"+(on?" on":""), "data-mic":key, title: on ? "Stop listening" : "Speak instead of typing",
-    "aria-label": on ? "Stop voice typing" : "Voice typing", onclick:()=>isIOS ? keyboardMic(key) : toggleMic(key)}, micIcon(on));
+    "aria-label": on ? "Stop voice typing" : "Voice typing", onclick:()=>micDirect() ? toggleMic(key) : keyboardMic(key)}, micIcon(on));
 }
 /* Update the buttons where they are. A full render() would close the keyboard, and would replace the waiting room. */
 function paintMics(){
@@ -1664,55 +1668,71 @@ function paintMics(){
 }
 /* A web page can't see whether Dictation is on or turn it on, so the note always gives the steps.
    It stays (also when the page redraws) until the person types, talks or closes it. */
-let micTip = null;                 // the box the note belongs to
+let micTip = null, micTipFailed = false;     // the box the note belongs to, and whether it's there because Safari heard nothing
 function closeMicTip(){ micTip = null; document.querySelectorAll(".mic-tip").forEach(x => x.remove()); }
+function showMicTip(key, failed){ micTip = key; micTipFailed = failed; placeMicTip(); }
 function placeMicTip(){
   document.querySelectorAll(".mic-tip").forEach(x => x.remove());
-  const ta = micTip && draftBox(micTip); if (!ta) return;
-  const device = /iPhone|iPod/.test(navigator.userAgent) ? "iPhone" : "iPad";
+  const key = micTip, ta = key && draftBox(key); if (!ta) return;
+  const device = /iPhone|iPod/.test(navigator.userAgent) ? "iPhone" : "iPad", mic = () => micIcon(false, "microphone");
   (ta.closest(".compose-row") || ta.closest("form") || ta).before(h("div", {class:"mic-tip", role:"status"},
     h("button", {type:"button", class:"icon-btn", "aria-label":"Close", onclick:closeMicTip}, "✕"),
-    h("p", {}, h("strong", {}, "Tap the ", micIcon(false, "microphone"), " on your keyboard, then talk."),
+    micTipFailed ? h("p", {}, h("strong", {}, "Safari didn't hear anything."), " Use your keyboard's microphone instead.") : null,
+    h("p", {}, h("strong", {}, micTipFailed ? "Tap in the box, then tap the " : "Tap the ", mic(), " on your keyboard, and talk."),
       device==="iPhone" ? " Look in the bottom right corner, or next to the space bar." : " Look in the bottom row of keys."),
-    h("p", {}, h("strong", {}, "No ", micIcon(false, "microphone"), " there?"), " Turn it on once:"),
+    h("p", {}, h("strong", {}, "No ", mic(), " there?"), " Turn it on once:"),
     h("ol", {}, h("li", {}, `Open your ${device}'s Settings app.`), h("li", {}, "Tap General, then Keyboard."),
-      h("li", {}, "Turn on Enable Dictation."), h("li", {}, "Come back here and tap ", micIcon(false, "microphone"), " again."))));
+      h("li", {}, "Turn on Enable Dictation."), h("li", {}, "Come back here and tap in the box.")),
+    !SR ? null : micDirect()
+      ? h("button", {type:"button", class:"linkish small", onclick:()=>{ setMicMode("keyboard"); keyboardMic(key); }}, "Always use the keyboard's microphone")
+      : h("button", {type:"button", class:"linkish small", onclick:()=>{ setMicMode("direct"); toggleMic(key); }}, "Let Safari listen instead")));
 }
 document.addEventListener("input", e => { if (micTip && e.target.dataset?.draft===micTip) closeMicTip(); });
 function keyboardMic(key){
   const ta = draftBox(key); if (!ta) return;
-  micTip = key; placeMicTip();
+  if (voice) endVoice(voice, true, true);
+  showMicTip(key, false);
   ta.focus(); try{ ta.setSelectionRange(ta.value.length, ta.value.length); }catch{}   // must happen during the tap, or the keyboard stays closed
 }
+function micSetting(){
+  if (!isIOS || !SR) return null;
+  return h("label", {class:"field"}, "Microphone button (this device)",
+    h("select", {name:"mic_mode", onchange:e=>{ if (voice) endVoice(voice, true, true); closeMicTip(); setMicMode(e.target.value); }},
+      h("option", {value:"keyboard", selected:!micDirect()}, "Use the keyboard's microphone"),
+      h("option", {value:"direct", selected:micDirect()}, "Safari listens directly")),
+    h("span", {class:"meta"}, "The keyboard is more reliable. Safari can stop hearing you after one use, until you close the app and open it again."));
+}
 /* Always leaves the button ready for the next tap, even if the browser never says it finished */
-function endVoice(v, abort){
+function endVoice(v, abort, quiet){
   if (voice!==v) return;
   clearTimeout(v.timer); voice = null; S.recording = null;
   if (abort) try{ v.rec.abort(); }catch{}
   paintMics();
+  if (isIOS && !v.heard && !quiet && !v.quiet) showMicTip(v.key, true);
 }
 function toggleMic(key){
   const old = voice;
   if (old && old.key===key && !old.stopping){
-    old.stopping = true; S.recording = null; paintMics();      // the last words can still arrive for a moment
+    old.stopping = true; old.quiet = Date.now() - old.at < 3000; S.recording = null; paintMics();      // the last words can still arrive for a moment
     clearTimeout(old.timer); old.timer = setTimeout(() => endVoice(old, true), VOICE_STOP_WAIT);
     try{ old.rec.stop(); }catch{ endVoice(old, true); }
     return;
   }
-  if (old) endVoice(old, true);
+  if (old) endVoice(old, true, true);
+  closeMicTip();
   let v = null;
   try{
     const rec = new SR(), draft = S.drafts[key] ?? draftBox(key)?.value ?? "", base = draft.trim();
-    v = voice = {rec, key, last:draft, timer:0, stopping:false};
+    v = voice = {rec, key, last:draft, timer:0, at:Date.now(), stopping:false};
     const listenFor = () => { clearTimeout(v.timer); v.timer = setTimeout(() => {
-      endVoice(v, true); if (!v.heard) toast("I didn't hear anything. Tap the microphone to try again, or use the microphone on your keyboard."); }, VOICE_SILENCE); };
+      endVoice(v, true); if (!v.heard && !isIOS) toast("I didn't hear anything. Tap the microphone to try again, or use the microphone on your keyboard."); }, v.heard ? VOICE_SILENCE : VOICE_FIRST); };
     rec.lang = navigator.language || "en-US";
     rec.interimResults = true;
     rec.continuous = true;
     rec.onresult = e => {
       if (voice!==v) return;
       const el = draftBox(key);
-      if (!el || (S.drafts[key] ?? draft) !== v.last) return endVoice(v, true);   // it was posted or edited by hand: leave the box alone
+      if (!el || (S.drafts[key] ?? draft) !== v.last) return endVoice(v, true, true);   // it was posted or edited by hand: leave the box alone
       let said = ""; for (const r of e.results) said += r[0].transcript;
       said = said.trim(); if (said && !base) said = said[0].toUpperCase() + said.slice(1);
       if (said){ v.heard = true; el.value = v.last = S.drafts[key] = (base ? base + " " : "") + said; }
@@ -1720,13 +1740,15 @@ function toggleMic(key){
     };
     rec.onerror = e => {
       if (voice!==v) return;
+      const blocked = e.error==="not-allowed";
+      if (isIOS && !blocked) return endVoice(v, true);       // the note explains what to do
       if (e.error==="no-speech") toast("I didn't hear anything. Tap the microphone to try again.");
-      else if (e.error!=="aborted") toast(e.error==="not-allowed" ? "Microphone access was blocked. Allow it in your browser settings." : "Voice typing stopped ("+e.error+"). Try the microphone on your keyboard.");
-      endVoice(v, true);
+      else if (e.error!=="aborted") toast(blocked ? "Microphone access was blocked. Allow it in your browser settings." : "Voice typing stopped ("+e.error+"). Try the microphone on your keyboard.");
+      endVoice(v, true, blocked);
     };
     rec.onend = () => endVoice(v);
     S.recording = key; rec.start(); listenFor(); paintMics();
-  }catch(e){ if (v) endVoice(v, true); toast("Voice typing isn't available here. Try the microphone on your keyboard."); }
+  }catch(e){ if (v) endVoice(v, true, true); toast("Voice typing isn't available here. Try the microphone on your keyboard."); }
 }
 
 /* ---- scripture previews and suggestions ---- */
@@ -2388,6 +2410,7 @@ async function openSettings(){
       h("label", {class:"field"}, "Verse previews (free translations)",
         h("select", {onchange:e=>{ try{ localStorage.setItem("preview-bible", e.target.value); }catch{} api.savePrefs({preview:e.target.value}).catch(()=>{}); render(); }},
           Object.entries(PREVIEW_BIBLES).map(([k,label]) => h("option", {value:k, selected:previewTr()===k}, label)))),
+      micSetting(),
       h("div", {class:"push-box", id:"pushBox"}, h("p", {class:"hint"}, "Checking notifications…")),
       chatOn() ? h("label", {class:"check"},
         h("input", {type:"checkbox", checked:(()=>{ try{ return localStorage.getItem("ask-share-stood-out")!=="no"; }catch{ return true; } })(),
