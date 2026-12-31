@@ -271,6 +271,7 @@ form.edit{flex-wrap:wrap}
 form.edit textarea{flex-basis:100%}
 .edit-btns{display:flex;gap:.4rem;align-items:center}
 .mic{flex:none;background:var(--accent-soft);border:0;border-radius:10px;width:2.7rem;height:2.7rem;font-size:1.15rem}
+.mic-tip{flex-basis:100%;margin:.5rem 0;padding:.6rem .8rem;border-radius:10px;background:var(--accent-soft);font-size:.95rem}
 .mic.on{background:#f6d8d2;animation:pulse 1.2s infinite}
 @keyframes pulse{50%{opacity:.55}}
 .sunday-btns{display:flex;gap:.5rem;flex-wrap:wrap}
@@ -398,8 +399,8 @@ const CONFIG_MISSING = !window.CLASS_CONFIG;
 const CONFIG = Object.assign({ CLASS_NAME:"Sunday School Class", SUPABASE_URL:"", SUPABASE_ANON_KEY:"" }, window.CLASS_CONFIG || {});
 
 /* Build info: shown at the bottom of every page and in Settings */
-const APP_VERSION = "3.7";
-const APP_BUILD_DATE = "2026-12-17";
+const APP_VERSION = "3.7.1";
+const APP_BUILD_DATE = "2026-12-30";
 const DB_VERSION_NEEDED = 18;      // the last upgrade-N.sql this page expects
 
 const DEMO = /YOUR-PROJECT-ID/.test(CONFIG.SUPABASE_URL);
@@ -1623,31 +1624,83 @@ function markAnswered(n, answered){
 }
 function toggleRead(c, on){ run(()=>api.setRead(c.id, on), loadNotes); }
 
-let recognizer = null;
+/* On iPhone and iPad the 🎤 button opens the keyboard and points to the keyboard's own microphone.
+   Safari's built-in speech recognition often works once and then hears nothing until the app is
+   force-closed (WebKit bug 321436), and a web page can't repair that. Everywhere else the button
+   listens directly. */
+const VOICE_SILENCE = 15e3, VOICE_STOP_WAIT = 2500;
+let voice = null;                  // the recording in progress: {rec, key, last, timer}
+const micFace = on => on ? "⏹" : "🎤";
+const draftBox = key => document.querySelector(`[data-draft="${CSS.escape(key)}"]`);
 function micBtn(key){
-  if (!SR) return null;            // this browser can't do voice typing; the keyboard's mic still works
+  if (!SR && !isIOS) return null;  // this browser can't do voice typing; the keyboard's mic still works
   const on = S.recording===key;
-  return h("button", {type:"button", class:"mic"+(on?" on":""), title: on ? "Stop listening" : "Speak instead of typing",
-    "aria-label": on ? "Stop voice typing" : "Voice typing", onclick:()=>toggleMic(key)}, on ? "⏹" : "🎤");
+  return h("button", {type:"button", class:"mic"+(on?" on":""), "data-mic":key, title: on ? "Stop listening" : "Speak instead of typing",
+    "aria-label": on ? "Stop voice typing" : "Voice typing", onclick:()=>isIOS ? keyboardMic(key) : toggleMic(key)}, micFace(on));
+}
+/* Update the buttons where they are. A full render() would close the keyboard, and would replace the waiting room. */
+function paintMics(){
+  document.querySelectorAll("button[data-mic]").forEach(b => {
+    const on = S.recording===b.dataset.mic;
+    b.classList.toggle("on", on); b.textContent = micFace(on);
+    b.title = on ? "Stop listening" : "Speak instead of typing";
+    b.setAttribute("aria-label", on ? "Stop voice typing" : "Voice typing");
+  });
+}
+let micTipTimer = 0;
+function keyboardMic(key){
+  const ta = draftBox(key); if (!ta) return;
+  document.querySelectorAll(".mic-tip").forEach(x => x.remove());
+  const tip = h("p", {class:"mic-tip", role:"status"}, h("strong", {}, "Tap the 🎤 on your keyboard and start talking."),
+    " No microphone there? Turn on Dictation in your device's Settings, under General, then Keyboard.");
+  (ta.closest(".compose-row") || ta.closest("form") || ta).before(tip);
+  ta.focus(); try{ ta.setSelectionRange(ta.value.length, ta.value.length); }catch{}   // must happen during the tap, or the keyboard stays closed
+  ta.addEventListener("input", () => tip.remove(), {once:true});
+  clearTimeout(micTipTimer); micTipTimer = setTimeout(() => tip.remove(), 15e3);
+}
+/* Always leaves the button ready for the next tap, even if the browser never says it finished */
+function endVoice(v, abort){
+  if (voice!==v) return;
+  clearTimeout(v.timer); voice = null; S.recording = null;
+  if (abort) try{ v.rec.abort(); }catch{}
+  paintMics();
 }
 function toggleMic(key){
-  if (recognizer){ recognizer.stop(); return; }
+  const old = voice;
+  if (old && old.key===key && !old.stopping){
+    old.stopping = true; S.recording = null; paintMics();      // the last words can still arrive for a moment
+    clearTimeout(old.timer); old.timer = setTimeout(() => endVoice(old, true), VOICE_STOP_WAIT);
+    try{ old.rec.stop(); }catch{ endVoice(old, true); }
+    return;
+  }
+  if (old) endVoice(old, true);
+  let v = null;
   try{
-    recognizer = new SR();
-    recognizer.lang = navigator.language || "en-US";
-    recognizer.interimResults = true;
-    recognizer.continuous = true;
-    const base = (S.drafts[key]||"").trim();
-    recognizer.onresult = e => {
+    const rec = new SR(), draft = S.drafts[key] ?? draftBox(key)?.value ?? "", base = draft.trim();
+    v = voice = {rec, key, last:draft, timer:0, stopping:false};
+    const listenFor = () => { clearTimeout(v.timer); v.timer = setTimeout(() => {
+      endVoice(v, true); if (!v.heard) toast("I didn't hear anything. Tap 🎤 to try again, or use the microphone on your keyboard."); }, VOICE_SILENCE); };
+    rec.lang = navigator.language || "en-US";
+    rec.interimResults = true;
+    rec.continuous = true;
+    rec.onresult = e => {
+      if (voice!==v) return;
+      const el = draftBox(key);
+      if (!el || (S.drafts[key] ?? draft) !== v.last) return endVoice(v, true);   // it was posted or edited by hand: leave the box alone
       let said = ""; for (const r of e.results) said += r[0].transcript;
       said = said.trim(); if (said && !base) said = said[0].toUpperCase() + said.slice(1);
-      S.drafts[key] = (base ? base + " " : "") + said;
-      const el = document.querySelector(`[data-draft="${CSS.escape(key)}"]`); if (el) el.value = S.drafts[key];
+      if (said){ v.heard = true; el.value = v.last = S.drafts[key] = (base ? base + " " : "") + said; }
+      if (!v.stopping) listenFor();
     };
-    recognizer.onerror = e => { if (e.error!=="aborted" && e.error!=="no-speech") toast(e.error==="not-allowed" ? "Microphone access was blocked. Allow it in your browser settings." : "Voice typing stopped ("+e.error+")"); };
-    recognizer.onend = () => { recognizer=null; S.recording=null; render(); };
-    S.recording = key; recognizer.start(); render();
-  }catch(e){ recognizer=null; S.recording=null; toast("Voice typing isn't available here. Try the microphone on your keyboard."); }
+    rec.onerror = e => {
+      if (voice!==v) return;
+      if (e.error==="no-speech") toast("I didn't hear anything. Tap 🎤 to try again.");
+      else if (e.error!=="aborted") toast(e.error==="not-allowed" ? "Microphone access was blocked. Allow it in your browser settings." : "Voice typing stopped ("+e.error+"). Try the microphone on your keyboard.");
+      endVoice(v, true);
+    };
+    rec.onend = () => endVoice(v);
+    S.recording = key; rec.start(); listenFor(); paintMics();
+  }catch(e){ if (v) endVoice(v, true); toast("Voice typing isn't available here. Try the microphone on your keyboard."); }
 }
 
 /* ---- scripture previews and suggestions ---- */
