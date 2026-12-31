@@ -407,7 +407,7 @@ const CONFIG_MISSING = !window.CLASS_CONFIG;
 const CONFIG = Object.assign({ CLASS_NAME:"Sunday School Class", SUPABASE_URL:"", SUPABASE_ANON_KEY:"" }, window.CLASS_CONFIG || {});
 
 /* Build info: shown at the bottom of every page and in Settings */
-const APP_VERSION = "3.8.1";
+const APP_VERSION = "3.8.2";
 const APP_BUILD_DATE = "2026-12-31";
 const DB_VERSION_NEEDED = 18;      // the last upgrade-N.sql this page expects
 
@@ -1682,7 +1682,7 @@ function showMicTip(key, failed){  // key: the box to type in (none when opened 
   const dlg = h("dialog", {class:"mic-tip", oncancel:remember, onclose:()=>{ remember(); dlg.remove(); },
       onclick:e=>{ if (e.target!==dlg) return; const b = dlg.getBoundingClientRect();
         if (e.clientX<b.left || e.clientX>b.right || e.clientY<b.top || e.clientY>b.bottom) close(); }},
-    h("h2", {}, failed ? "Safari didn't hear anything" : "Talk instead of typing"),
+    h("h2", {}, failed ? "I didn't hear anything" : "Talk instead of typing"),
     h("p", {}, "Tap the ", mic(), " on your keyboard, then talk.",
       device==="iPhone" ? " It's in the bottom right corner, or next to the space bar." : " It's in the bottom row of keys."),
     h("details", {open:!key}, h("summary", {}, "No microphone on your keyboard?"),
@@ -1691,7 +1691,7 @@ function showMicTip(key, failed){  // key: the box to type in (none when opened 
     h("button", {type:"button", class:"btn wide", onclick:()=>{ close(); if (key) openKeyboard(key); }}, key ? "Open keyboard" : "Got it"),
     !SR || !key ? null : micDirect()
       ? h("button", {type:"button", class:"linkish small", onclick:()=>{ setMicMode("keyboard"); close(); openKeyboard(key); }}, "Always use the keyboard's microphone")
-      : h("button", {type:"button", class:"linkish small", onclick:()=>{ setMicMode("direct"); close(); toggleMic(key); }}, "Let Safari listen instead"));
+      : h("button", {type:"button", class:"linkish small", onclick:()=>{ setMicMode("direct"); close(); toggleMic(key); }}, "Let this site listen instead"));
   document.body.append(dlg); dlg.showModal();
 }
 function keyboardMic(key){
@@ -1704,8 +1704,8 @@ function micSetting(){
   return !SR ? help : [h("label", {class:"field"}, "Microphone button (this device)",
     h("select", {name:"mic_mode", onchange:e=>{ if (voice) endVoice(voice, true, true); closeMicTip(); setMicMode(e.target.value); }},
       h("option", {value:"keyboard", selected:!micDirect()}, "Use the keyboard's microphone"),
-      h("option", {value:"direct", selected:micDirect()}, "Safari listens directly")),
-    h("span", {class:"meta"}, "The keyboard is more reliable. Safari can stop hearing you after one use, until you close the app and open it again.")), help];
+      h("option", {value:"direct", selected:micDirect()}, "Let this site listen")),
+    h("span", {class:"meta"}, "The keyboard is more reliable. The site can stop hearing you after one use, until you close the app and open it again.")), help];
 }
 /* Always leaves the button ready for the next tap, even if the browser never says it finished */
 function endVoice(v, abort, quiet){
