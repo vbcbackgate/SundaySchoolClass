@@ -271,8 +271,15 @@ form.edit{flex-wrap:wrap}
 form.edit textarea{flex-basis:100%}
 .edit-btns{display:flex;gap:.4rem;align-items:center}
 .mic{flex:none;background:var(--accent-soft);border:0;border-radius:10px;width:2.7rem;height:2.7rem;font-size:1.15rem}
-.mic-tip{flex-basis:100%;margin:.5rem 0;padding:.6rem .8rem;border-radius:10px;background:var(--accent-soft);font-size:.95rem}
-.mic.on{background:#f6d8d2;animation:pulse 1.2s infinite}
+.mic-tip{flex-basis:100%;margin:.5rem 0;padding:.6rem .8rem;border-radius:10px;background:var(--accent-soft);font-size:.95rem;position:relative;max-height:42vh;overflow-y:auto}
+.mic-tip p{margin:0 0 .4rem}
+.mic-tip p:first-of-type{padding-right:2rem}
+.mic-tip ol{margin:0;padding-left:1.4rem}
+.mic-tip .icon-btn{position:absolute;right:.3rem;top:.3rem}
+.mic{color:var(--accent);display:inline-flex;align-items:center;justify-content:center;padding:0}
+.mic-icon{width:1.5rem;height:1.5rem;display:block}
+.mic-tip .mic-icon{display:inline-block;width:1.25em;height:1.25em;vertical-align:-.25em}
+.mic.on{color:#a5301c;background:#f6d8d2;animation:pulse 1.2s infinite}
 @keyframes pulse{50%{opacity:.55}}
 .sunday-btns{display:flex;gap:.5rem;flex-wrap:wrap}
 label.check{display:flex;align-items:flex-start;gap:.5rem;font-weight:500;margin:.45rem 0}
@@ -358,7 +365,7 @@ html.dark .push-card{background:var(--card);border-color:#2e4a40;border-left-col
 html.dark .pill.gold{background:#3d3220;color:#f0cf86}
 html.dark .pill.gray{background:#2c3133}
 html.dark .updates{border-left-color:#4a3f26}
-html.dark .mic.on{background:#5a2a22}
+html.dark .mic.on{color:#ffb8a8;background:#5a2a22}
 html.dark .name-btn{text-decoration-color:#6d665d}
 html.dark .srow.cur{background:var(--accent-soft)}
 html.dark a{color:var(--accent)}
@@ -399,8 +406,8 @@ const CONFIG_MISSING = !window.CLASS_CONFIG;
 const CONFIG = Object.assign({ CLASS_NAME:"Sunday School Class", SUPABASE_URL:"", SUPABASE_ANON_KEY:"" }, window.CLASS_CONFIG || {});
 
 /* Build info: shown at the bottom of every page and in Settings */
-const APP_VERSION = "3.7.1";
-const APP_BUILD_DATE = "2026-12-30";
+const APP_VERSION = "3.7.3";
+const APP_BUILD_DATE = "2026-12-31";
 const DB_VERSION_NEEDED = 18;      // the last upgrade-N.sql this page expects
 
 const DEMO = /YOUR-PROJECT-ID/.test(CONFIG.SUPABASE_URL);
@@ -1107,6 +1114,7 @@ function render(){
   $("#app").replaceChildren(...[header(), h("main", {class:"tab-"+S.tab}, view, S.tab!=="chat" ? versionLine() : null), S.tab==="chat" && canPost() ? composer() : null].flat().filter(Boolean));
 
   if ($("#planForm")) updatePlanPreview($("#planForm"), S.plan);
+  if (micTip) placeMicTip();
   if (focusKey){ const el = document.querySelector(`[data-draft="${CSS.escape(focusKey)}"]`); if (el){ el.focus({preventScroll:true}); try{ el.setSelectionRange(...sel); }catch{} } }
   if (S.tab==="chat" && (S.stickBottom || nearBottom)){ scrollTo(0, document.body.scrollHeight); S.stickBottom=false; }
   else scrollTo(0, y);
@@ -1624,39 +1632,57 @@ function markAnswered(n, answered){
 }
 function toggleRead(c, on){ run(()=>api.setRead(c.id, on), loadNotes); }
 
-/* On iPhone and iPad the 🎤 button opens the keyboard and points to the keyboard's own microphone.
+/* On iPhone and iPad the microphone button opens the keyboard and points to the keyboard's own microphone.
    Safari's built-in speech recognition often works once and then hears nothing until the app is
    force-closed (WebKit bug 321436), and a web page can't repair that. Everywhere else the button
    listens directly. */
 const VOICE_SILENCE = 15e3, VOICE_STOP_WAIT = 2500;
 let voice = null;                  // the recording in progress: {rec, key, last, timer}
-const micFace = on => on ? "⏹" : "🎤";
+/* The same outline microphone phones show on their keyboards */
+function micIcon(on, label){
+  const t = document.createElement("template");
+  t.innerHTML = `<svg class="mic-icon" viewBox="0 0 24 24" ${label ? `role="img" aria-label="${label}"` : `aria-hidden="true"`} fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${on
+    ? '<rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor"/>'
+    : '<rect x="8.75" y="2.5" width="6.5" height="12" rx="3.25"/><path d="M5.5 11v.75a6.5 6.5 0 0 0 13 0V11M12 18.25v3.25M8.5 21.5h7"/>'}</svg>`;
+  return t.content.firstChild;
+}
 const draftBox = key => document.querySelector(`[data-draft="${CSS.escape(key)}"]`);
 function micBtn(key){
   if (!SR && !isIOS) return null;  // this browser can't do voice typing; the keyboard's mic still works
   const on = S.recording===key;
   return h("button", {type:"button", class:"mic"+(on?" on":""), "data-mic":key, title: on ? "Stop listening" : "Speak instead of typing",
-    "aria-label": on ? "Stop voice typing" : "Voice typing", onclick:()=>isIOS ? keyboardMic(key) : toggleMic(key)}, micFace(on));
+    "aria-label": on ? "Stop voice typing" : "Voice typing", onclick:()=>isIOS ? keyboardMic(key) : toggleMic(key)}, micIcon(on));
 }
 /* Update the buttons where they are. A full render() would close the keyboard, and would replace the waiting room. */
 function paintMics(){
   document.querySelectorAll("button[data-mic]").forEach(b => {
     const on = S.recording===b.dataset.mic;
-    b.classList.toggle("on", on); b.textContent = micFace(on);
+    b.classList.toggle("on", on); b.replaceChildren(micIcon(on));
     b.title = on ? "Stop listening" : "Speak instead of typing";
     b.setAttribute("aria-label", on ? "Stop voice typing" : "Voice typing");
   });
 }
-let micTipTimer = 0;
+/* A web page can't see whether Dictation is on or turn it on, so the note always gives the steps.
+   It stays (also when the page redraws) until the person types, talks or closes it. */
+let micTip = null;                 // the box the note belongs to
+function closeMicTip(){ micTip = null; document.querySelectorAll(".mic-tip").forEach(x => x.remove()); }
+function placeMicTip(){
+  document.querySelectorAll(".mic-tip").forEach(x => x.remove());
+  const ta = micTip && draftBox(micTip); if (!ta) return;
+  const device = /iPhone|iPod/.test(navigator.userAgent) ? "iPhone" : "iPad";
+  (ta.closest(".compose-row") || ta.closest("form") || ta).before(h("div", {class:"mic-tip", role:"status"},
+    h("button", {type:"button", class:"icon-btn", "aria-label":"Close", onclick:closeMicTip}, "✕"),
+    h("p", {}, h("strong", {}, "Tap the ", micIcon(false, "microphone"), " on your keyboard, then talk."),
+      device==="iPhone" ? " Look in the bottom right corner, or next to the space bar." : " Look in the bottom row of keys."),
+    h("p", {}, h("strong", {}, "No ", micIcon(false, "microphone"), " there?"), " Turn it on once:"),
+    h("ol", {}, h("li", {}, `Open your ${device}'s Settings app.`), h("li", {}, "Tap General, then Keyboard."),
+      h("li", {}, "Turn on Enable Dictation."), h("li", {}, "Come back here and tap ", micIcon(false, "microphone"), " again."))));
+}
+document.addEventListener("input", e => { if (micTip && e.target.dataset?.draft===micTip) closeMicTip(); });
 function keyboardMic(key){
   const ta = draftBox(key); if (!ta) return;
-  document.querySelectorAll(".mic-tip").forEach(x => x.remove());
-  const tip = h("p", {class:"mic-tip", role:"status"}, h("strong", {}, "Tap the 🎤 on your keyboard and start talking."),
-    " No microphone there? Turn on Dictation in your device's Settings, under General, then Keyboard.");
-  (ta.closest(".compose-row") || ta.closest("form") || ta).before(tip);
+  micTip = key; placeMicTip();
   ta.focus(); try{ ta.setSelectionRange(ta.value.length, ta.value.length); }catch{}   // must happen during the tap, or the keyboard stays closed
-  ta.addEventListener("input", () => tip.remove(), {once:true});
-  clearTimeout(micTipTimer); micTipTimer = setTimeout(() => tip.remove(), 15e3);
 }
 /* Always leaves the button ready for the next tap, even if the browser never says it finished */
 function endVoice(v, abort){
@@ -1679,7 +1705,7 @@ function toggleMic(key){
     const rec = new SR(), draft = S.drafts[key] ?? draftBox(key)?.value ?? "", base = draft.trim();
     v = voice = {rec, key, last:draft, timer:0, stopping:false};
     const listenFor = () => { clearTimeout(v.timer); v.timer = setTimeout(() => {
-      endVoice(v, true); if (!v.heard) toast("I didn't hear anything. Tap 🎤 to try again, or use the microphone on your keyboard."); }, VOICE_SILENCE); };
+      endVoice(v, true); if (!v.heard) toast("I didn't hear anything. Tap the microphone to try again, or use the microphone on your keyboard."); }, VOICE_SILENCE); };
     rec.lang = navigator.language || "en-US";
     rec.interimResults = true;
     rec.continuous = true;
@@ -1694,7 +1720,7 @@ function toggleMic(key){
     };
     rec.onerror = e => {
       if (voice!==v) return;
-      if (e.error==="no-speech") toast("I didn't hear anything. Tap 🎤 to try again.");
+      if (e.error==="no-speech") toast("I didn't hear anything. Tap the microphone to try again.");
       else if (e.error!=="aborted") toast(e.error==="not-allowed" ? "Microphone access was blocked. Allow it in your browser settings." : "Voice typing stopped ("+e.error+"). Try the microphone on your keyboard.");
       endVoice(v, true);
     };
